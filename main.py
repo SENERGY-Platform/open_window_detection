@@ -460,6 +460,39 @@ class Operator(OperatorBase):
         logger.debug(answer)
         return answer
 
+    def correct(self, data, selector, device_id, timestamp, correction):
+        # Raw readings the operator still holds are corrected: the temperature window, and the latest humidity
+        # if the corrected point is that one. The absolute humidity window is derived from both inputs of the
+        # time and stays, as does everything the old reading already caused (a detection, a closing, a sent
+        # message); nothing is sent. A deleted humidity cannot be undone, because the reading before it is not
+        # held. A deletion names no input, so it removes the temperature point of that time, if there is one.
+        point_time = self._utc_time(timestamp)
+        changed = False
+        if data is None:
+            kept = [e for e in self.sliding_window_temp if self._utc_time(e["timestamp"]) != point_time]
+            if len(kept) != len(self.sliding_window_temp):
+                self.sliding_window_temp = kept
+                changed = True
+        else:
+            readings = self.drop_invalid_readings({key: value for key, value in data.items() if key in READING_RANGES})
+            if "Temperature" in readings:
+                for entry in self.sliding_window_temp:
+                    if self._utc_time(entry["timestamp"]) == point_time:
+                        entry["value"] = readings["Temperature"]
+                        changed = True
+            if "Humidity" in readings and self.latest_humidity is not None \
+                    and self._utc_time(self.latest_humidity["timestamp"]) == point_time:
+                self.latest_humidity = {"timestamp": self.latest_humidity["timestamp"], "value": readings["Humidity"]}
+                changed = True
+        logger.info(f"correction of {device_id} at {point_time} {'changed' if changed else 'left'} the held readings, "
+                    f"source: {correction.source}")
+        return None
+
+    @staticmethod
+    def _utc_time(timestamp):
+        t = pd.Timestamp(timestamp)
+        return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
 from operator_lib.operator_lib import OperatorLib
 if __name__ == "__main__":
     OperatorLib(Operator(), name="open-window-detection-operator", git_info_file='git_commit')
